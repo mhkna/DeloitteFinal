@@ -1,0 +1,448 @@
+**** ADVANCED SQL SERVER ****
+
+OPTIMIZATION WITH UPDATE -------
+#1 factor slowing down queries are JOINS against/between large tables
+To optimize:
+* If you'll be filtering, do it as early as possible
+* Avoid several joins in a single SELECT query, instead use UPDATE statements to populate fields in temp table one source at at time
+* Apply indexes to fields that will be used in JOINs
+
+Unoptimized/poorly written...
+"""
+SELECT
+    A.SalesID,
+    A.Date,
+    B.ProductID,
+    B.LineTotal,
+    C.[Name] AS ProductName,
+    D.[Name] AS ProductSub,
+    E.[Name] AS ProductCat,
+FROM
+    SalesOrderHeader A
+    JOIN SalesOrderDetail B on ...
+    JOIN Product C on ...
+    JOIN ProductSub D on ProductSubID = .....
+    JOIN ProductCat E on ...
+WHERE YEAR(date) = 2012
+"""
+
+Fixed/optimized...
+"""
+CREATE TABLE #Sales2012 (SalesID INT, Date DATE)
+INSERT INTO #Sales2012 (SalesID, Date)
+SELECT
+   SalesID,
+   Date
+FROM SalesOrderHeader
+WHERE YEAR(date) = 2012
+
+CREATE TABLE #ProductsSold2012 (//master temp table
+    SalesID,
+    Date,
+    ProductID,
+    LineTotal,
+    ProductName,
+    ProductSubID, //This field is not in final table however it was joined on and is needed here
+    ProductSub,
+    ProductCat,
+)
+
+INSERT INTO #ProductsSold2012 { SalesID, Date, LineTotal, ProductID } // leaving remaining cols NULL
+SELECT
+    { A.SalesID, A.Date, B.LineTotal, B.ProductID }
+FROM #Sales2012 A JOIN SalesOrderDetail B on ...
+
+UPDATE #ProductsSold2012
+SET ProductName = C.NAME
+ProductSubID = C.ProductSubID
+FROM #ProductsSold2012 A JOIN Product C on ...
+"""
+
+
+OPTIMIZATION WITH INDEXES -------
+temp tables can be indexed but CTEs and subqueries cannot
+indexes basically sort data on fields they apply to... either in table itself or in separate data structure
+
+Clustered Indexes: 
+rows pysically sorted based on fields index is applied to (a table may only have 1 clustered index)
+table that has a PK is given a clustered index by default
+ideally the field or combination of fields should be the one that more uniquely defines a record in the table (a good pk candidate is usually also a good clutered index candidate)
+
+Non-Clustered:
+can have many of these
+do NOT physically sort data
+stored in external data structure
+consider non-clustered if you'll be joining table on fields other than clustered field
+should still have high level of uniqueness 
+
+Indexes take up memory in database so only use if needed
+Also Indexes make inserts take longer so add after data has been inserted
+
+"""
+CREATE CLUSTERED INDEX my_idx ON #TempTableName(fieldname,fieldname2ifneeded)
+or
+CREATE NONCLUSTERED INDEX
+"""
+
+
+
+LOOKUP TABLES -------
+DDL - Structure and definition of table (CREATE, DROP, TRUNCATE)
+DML - Manipulates data in table (INSERT, UPDATE, DELETE)
+
+Lookup Benefits....
+- eliminate duplicated effort by locating freq used attributes in 1 place
+- data integrity by consolidating in central location "single source of truth"
+
+Example: Calendar table that have date attributes you can join to so it stays consistent accross org
+
+"""
+CREATE TABLE myschema.Calendar
+(
+    DateValue DATE, //join field -> 2012-01-01
+    DayOfWeek INT,
+    MonthNumber INT    
+)
+"""
+
+
+
+VIEWS -------
+Offer simiplification, consistent logic, query abstraction
+order by NOT allowed in views or will error
+Create view for complex queries so logic doesn't need to be re-done
+"""
+CREATE VIEW Sales.vw_SalesRolling3Days AS --prefix of vw is not necessary but standard practice
+SELECT 
+  date
+  saleslast3days = SUM(total) OVER(ORDER BY date ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+FROM (
+  subquery here.... 
+)
+"""
+
+
+
+ROWS BETWEEN -------
+Could target current row and each of 2 rows prev, 2 rows prev and 3 rows after, etc.
+Using these rows you can create a new column that does rolling avg, previous 3 days of sales sum, etc.
+
+"""
+SELECT
+  date,
+  sales_amt,
+  sales_last_3_days = SUM(sales_amt) OVER(ORDER BY order_date ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) 
+"""
+
+Between is inclusive so would get 3 rows. 
+2 PRECEDING AND 1 FOLLOWING would get 4 rows. Can also do 3 PRECEDING AND 1 PRECEDING 
+
+  
+
+CTEs -------
+Good for when you have "more than 2 steps"
+
+
+
+RECURSIVE CTEs -------
+Generating series of values (ex. count 1 to 365)
+"""
+WITH NumberSeries AS
+(
+SELECT 1 AS MyNumber /* base */
+
+UNION ALL 
+
+SELECT 
+MyNumber + 1
+FROM NumberSeries
+WHERE MyNumber < 365 /* query will terminate to after next cycle so must < not <= */
+)
+SELECT MyNumber FROM NumberSeries OPTION(MAXRECURSION 365)
+"""
+
+
+SCALAR SUBQUERIES -------
+returns a single value (single column and row)
+
+"""
+SELECT
+  id,
+  list_price,
+  avg_list_price = (SELECT AVG(list_price) FROM product),
+  diff = list_price - (SELECT AVG(list_price) FROM product)
+FROM 
+  product
+WHERE list_price > (SELECT AVG(list_price) FROM product)
+
+"""
+
+Subqueries in FROM clause usually need an alias but not in SELECT most of the time
+
+If you want aggregate calculations directly in WHERE clause... use Scalar Subqueries.
+Scalar subqueries like the example above can be done using windowing functions, however, scalar subqueries
+have a good use case in the WHERE clause since windowing functions cannot be used here.
+
+
+
+CORRELATED SUBQUERIES -------
+Subqueries that run once for each record in main query. They then return a scalar output for each record
+
+"""
+SELECT
+  salesorder_id,
+  total,
+  multi_order_count = (
+
+    SELECT COUNT(*)
+    FROM
+      salesorderdetail b
+    WHERE b.salesorder_id = a.salesorder_id
+    AND b.orderqty > 1
+
+  )
+FROM salesorder a
+"""
+Joining in this scenario would create multiple records for each salesorder_id. But we simply want the outer table
+with the additional column. A good use case for correlated subqueries
+
+
+
+EXISTS / NOT EXISTS -------
+one-to-one relationships not much advantage to using exists... but one-to-many offers power advantages
+its basically a join with a distinct value
+https://medium.com/@levy.k53.ftu2/why-there-is-difference-between-exist-and-join-64e94f7215c5
+use correlated subquery in where clause... can select anything (1 below) bc its not actually returning anything  
+
+see if ANY line totals > 100, with join you would get ALL line totals over 100 (if salesorder_id has many over 100)
+
+Use exists if you want to apply criteria from secondary table, but don't need to include those fields in output
+Use exists if you want to apply criteria from secondary table, but don't want duplicate data from primary data
+"""
+SELECT
+  salesorder_id
+FROM
+  salesorder a
+WHERE EXISTS (
+  SELECT
+    1
+  FROM
+    salesorderdetail
+  WHERE
+    b.linetotal > 100
+    AND a.salesorder_id = b.salesorder_id
+) 
+"""
+
+
+
+FOR XML PATH With STUFF -------
+flattening multiple rows into one
+ID | total
+1    50
+1    25
+
+ID | totals
+1    50, 25 // both comma separated in a single row
+"""
+SELECT
+totals = STUFF(
+	(
+        SELECT ',' + CAST(total AS VARCHAR) FROM table A
+        WHERE id = 43659
+        FOR XML PATH(' ')
+        ),
+        1,1,'' // these are args related to stuff function
+)
+"""
+
+
+
+PIVOT -------
+ex. id | total
+     1   50
+     1	 25
+     2   50
+Pivoted would be...
+1 | 2  // now field headers 
+75 50  // can do diff aggs
+
+
+
+DYNAMIC SQL ------- ***DO PART 2***
+"""
+DECLARE @DynamicSQL VARCHAR(MAX)
+
+SET @DynamicSQL = 'SELECT TOP 100 * FROM Products'
+
+EXEC(@DynamicSQL)
+"""
+
+Store procedure with Dynamic SQL...
+"""
+CREATE PROCEDURE dbo.DynamicTopN(@TopN INT, @AggFunction VARCHAR(50))
+AS
+BEGIN
+
+DECLARE @DynamicSQL VARCHAR(MAX)
+SET @DynamicSQL = 'SELECT * FROM (SELECT ProductName = B.Name, LineTotalSum = '
+SET @DynamicSQL = @DynamicSQL + @AggFunction
+SET @DynamicSQL = @DynamicSQL + '(A.LineTotal), LineTotalSumRank = DENSE_RANK() OVER(ORDER BY '
+SET @DynamicSQL = @DynamicSQL + @AggFunction
+SET @DynamicSQL = @DynamicSQL + '(A.LineTotal) DESC) FROM TableA A JOIN TableB B ON A.ProductID = B.ProductID
+	WHERE LineTotalSumRank <= '
+SET @DynamicSQL = @DynamicSQL + CAST(@TopN AS VARCHAR)
+EXEC(@DynamicSQL)
+
+END
+
+EXEC dbo.DynamicTopN 15, 'MAX'
+"""
+
+
+
+STORED PROCEDURES -------
+Database objects that execute single or multiple blocks of code
+Save queries to server then execute them on demand
+Can be parameterized
+"""
+CREATE PROCEDURE myschema.OrdersReport
+AS
+BEGIN
+    <INSERT QUERY HERE>
+END
+"""
+//To execute...
+EXEC myschema.OrdersReport
+
+Can also add parameters to stored procedures and IF/ELSE to do two different things
+
+
+
+
+VARIABLES -------
+DECLARE @MyVar INT // This is int datatype
+SET @MyVar = 11
+SELECT @MyVar
+
+
+Same subquery repeated more than once...
+DECLARE @AvgPrice MONEY
+SELECT @AvgPrice = (SELECT AVG(price) FROM table) // Must wrap in parens
+
+Can also use when you have complex logic to make it more readable (ex: DATEADD(<lots of stuff here>))
+
+
+
+USER DEFINED FUNCTIONS --------
+"""
+USE mydb
+GO
+CREATE FUNCTION myschema.udfCurrentDate() /* can also add parameters like EndDate to use in the return */
+RETURNS DATE
+AS
+BEGIN
+    RETURN CAST(GETDATE() AS DATE)
+END
+"""
+
+
+
+TABLE-VALUED FUNCTIONS (Parameterized Views) -------
+A View that can alter it's output given different parameters
+
+
+
+CREATE AND INSERT TEMP TABLES INSTEAD OF SELECT/INTO -------
+Using CREATE TABLE and then INSERT can have advantages over simply creating a new table because
+you have more explicit control over tables (example: types)
+
+
+
+TEMP TABLES ------- (Alternative to CTEs)
+CTE limitations...
+They cannot be referenced after final SELECT (current query scope only... its one big query), but don't 
+be confused as TEMP TABLES are also temporary but can be used multiple times in the session
+Virtual tables cannot be referenced individually, making debugging more difficult
+Certain optimization techniques are not available to CTEs
+
+Temp Tables...
+Cannot be used recursively like CTEs
+Uses memory but may spillover to disk or just use disk(??) (*diff sources say diff things), CTEs are stored in only memory
+Better for large datasets as the tables can be indexed
+
+"""
+SELECT
+  total
+INTO
+  #sales  // <-- use pound symbol for temp table
+FROM table_name
+
+DROP TABLE #sales // Good practice to drop temp tables at the end your code.
+"""
+
+Use temp tables over CTEs... 
+When you need to reference virtual tables in multiple outputs
+You need a "Script" instead of a query aka more complicated than a single query output
+You need to join massive datasets
+...Otherwise just use CTEs is his reccomendation 
+
+
+
+UPDATE -------
+Updates can be built off of each other if you have layers of derived fields
+
+"""
+UPDATE #SalesOrders
+SET 
+Percent = total / quantity * 100
+Field2 = 
+  CASE 
+    WHEN total < 100 THEN 'Small'
+    ELSE 'large' 
+  END
+WHERE 1=1 //added this to show you can use where clause
+"""
+
+
+INTERESTING PROBLEM -------
+https://www.hackerrank.com/challenges/occupations/problem?isFullScreen=true
+Pivot the Occupation column in OCCUPATIONS so that each Name is sorted alphabetically 
+and displayed underneath its corresponding Occupation. The output column headers should be 
+Doctor, Professor, Singer, and Actor, respectively.
+Note: Print NULL when there are no more names corresponding to an occupation.
+
+"""
+SELECT
+    MAX(CASE WHEN occupation = 'Doctor' THEN name END),
+    MAX(CASE WHEN occupation = 'Professor' THEN name END),
+    MAX(CASE WHEN occupation = 'Singer' THEN name END),
+    MAX(CASE WHEN occupation = 'Actor' THEN name END)
+FROM (
+    SELECT
+        name,
+        occupation,
+        row_number() OVER(partition by occupation order by name) as row_num
+    FROM occupations
+) t
+GROUP BY row_num
+"""
+
+Easier to visualize in this post: https://stackoverflow.com/questions/47684925/multiple-rows-with-null-values-returned-from-case-when-single-row
+Also, remove MAX and Group by for better understanding...
+"""
+SELECT
+    row_num,
+    CASE WHEN occupation = 'Doctor' THEN name END,
+    CASE WHEN occupation = 'Professor' THEN name END,
+    CASE WHEN occupation = 'Singer' THEN name END,
+    CASE WHEN occupation = 'Actor' THEN name END
+FROM (
+    SELECT
+        name,
+        occupation,
+        row_number() OVER(partition by occupation order by name) as row_num
+    FROM occupations
+) t
+""" // Returns 1 NULL NULL NULL name, 1 NULL NULL name NULL, etc
+  
